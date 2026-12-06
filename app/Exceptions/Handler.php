@@ -56,7 +56,16 @@ class Handler extends ExceptionHandler
     public function register()
     {
         $this->reportable(function (Throwable $e) {
-            //
+            if (! $this->shouldReport($e)) {
+                return;
+            }
+
+            // Always allow webhook/Sentry in production; also when explicitly testing reporters.
+            if (! app()->environment('production') && ! config('services.error_reporting_force', false)) {
+                return;
+            }
+
+            \App\Support\ProductionErrorReporter::report($e);
         });
     }
 }

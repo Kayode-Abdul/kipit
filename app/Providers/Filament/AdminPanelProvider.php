@@ -27,6 +27,8 @@ class AdminPanelProvider extends PanelProvider
             ->path('admin')
             ->authGuard('admin') // Assumes there's an 'admin' guard, otherwise we need to use 'web' but filter by Admin model. We'll use 'admin' guard or custom login.
             ->login()
+            ->brandName('Kipit POS')
+            ->favicon(asset('assets/logo/image.png'))
             ->profile(\Filament\Pages\Auth\EditProfile::class)
             ->colors([
                 'primary' => Color::Amber,

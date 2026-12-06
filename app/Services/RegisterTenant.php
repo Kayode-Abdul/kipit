@@ -9,6 +9,9 @@ use App\Notifications\DomainCreated;
 use App\Tenant;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Schema;
+use Stancl\Tenancy\Exceptions\TenantDatabaseAlreadyExistsException;
 use Throwable;
 
 class RegisterTenant
@@ -26,6 +29,8 @@ class RegisterTenant
      */
     public static function freeTrialShopCountForEmail(string $email): int
     {
+        $email = strtolower(trim($email));
+
         return Tenant::query()
             ->get()
             ->filter(function (Tenant $tenant) use ($email) {
@@ -37,7 +42,8 @@ class RegisterTenant
 
     public function create(array $data): Tenant
     {
-        $email = (string) ($data['email'] ?? '');
+        $email = strtolower(trim((string) ($data['email'] ?? '')));
+        $data['email'] = $email;
         $hasActivationKey = filled($data['activation_key'] ?? null);
 
         // Free-trial registrations are capped per email; activation-key signups bypass the cap.
@@ -52,69 +58,201 @@ class RegisterTenant
             }
         }
 
-        $name = $data['name'] ?? null;
-        /** @var Tenant */
-        $tenant = Tenant::create([
-            'id' => $name,
-            'tenancy_db_name' => 'kipit_'.$name,
-            'tenancy_db_connection' => 'sqlite',
-            'tenancy_email' => $data['email'],
-            // Kept on the central tenant record so admin edit/list pages show shop details.
-            'full_name' => $data['full_name'] ?? ($data['shop_name'] ?? null),
-            'business_type' => $data['business_type'] ?? null,
-            'other_business_type' => $data['other_business_type'] ?? null,
-        ]);
+        $name = strtolower(trim((string) ($data['name'] ?? '')));
+        if ($name === '') {
+            throw new \RuntimeException(__('Shop domain is required.'));
+        }
+        $data['name'] = $name;
 
-        $tenant->domains()->create([
-            'domain' => $data['domain'],
-        ]);
+        $dbDir = database_path();
+        if (! is_dir($dbDir) || ! is_writable($dbDir)) {
+            throw new \RuntimeException(
+                __('Server cannot write shop databases. Ask support to make the database/ folder writable.')
+            );
+        }
 
-        $tenant->run(function () use ($data) {
-            $user = User::create([
-                'name' => $data['full_name'] ?? null,
-                'email' => $data['email'],
-                'password' => bcrypt($data['password']),
-                'is_owner' => true,
-            ]);
+        // Leftover SQLite from a previous failed signup blocks TenantCreated→CreateDatabase.
+        $this->clearStaleShopDatabase($name);
 
-            $shopName = $data['shop_name'] ?? ($data['full_name'] ?? 'Your shop');
+        $tenant = null;
 
-            About::create([
-                'shop_name' => $shopName,
-                'shop_location' => $data['shop_location'] ?? null,
-                'business_type' => $data['business_type'] ?? null,
-                'other_business_type' => $data['other_business_type'] ?? null,
-            ]);
-
-            Artisan::call('db:seed', [
-                '--class' => 'PermissionSeeder',
-            ]);
-            Artisan::call('db:seed', [
-                '--class' => 'PaymentMethodSeeder',
-            ]);
-            Artisan::call('db:seed', [
-                '--class' => 'CategorySeeder',
-            ]);
-            $user->assignRole(Role::admin);
-
-            $shopUrl = 'https://'.ltrim((string) ($data['domain'] ?? ''), '/').'/member';
-            $passwordLength = max(8, strlen((string) ($data['password'] ?? '')));
-
+        try {
             try {
-                $user->notify(new DomainCreated(
-                    shopUrl: $shopUrl,
-                    shopName: (string) $shopName,
-                    username: (string) $data['email'],
-                    passwordMask: str_repeat('*', $passwordLength),
-                ));
-            } catch (Throwable $e) {
-                Log::error('Failed to send shop registration email', [
-                    'email' => $data['email'] ?? null,
-                    'message' => $e->getMessage(),
+                $tenant = Tenant::create([
+                    'id' => $name,
+                    'tenancy_db_name' => 'kipit_'.$name,
+                    'tenancy_db_connection' => 'sqlite',
+                    'tenancy_email' => $email,
+                    'full_name' => $data['full_name'] ?? ($data['shop_name'] ?? null),
+                    'business_type' => $data['business_type'] ?? null,
+                    'other_business_type' => $data['other_business_type'] ?? null,
+                ]);
+            } catch (TenantDatabaseAlreadyExistsException $e) {
+                $this->clearStaleShopDatabase($name);
+                $tenant = Tenant::create([
+                    'id' => $name,
+                    'tenancy_db_name' => 'kipit_'.$name,
+                    'tenancy_db_connection' => 'sqlite',
+                    'tenancy_email' => $email,
+                    'full_name' => $data['full_name'] ?? ($data['shop_name'] ?? null),
+                    'business_type' => $data['business_type'] ?? null,
+                    'other_business_type' => $data['other_business_type'] ?? null,
                 ]);
             }
-        });
 
-        return $tenant;
+            $tenant->domains()->create([
+                'domain' => $data['domain'],
+            ]);
+
+            $owner = null;
+            $shopName = $data['shop_name'] ?? ($data['full_name'] ?? 'Your shop');
+
+            $tenant->run(function () use ($data, $shopName, &$owner) {
+                // TenantCreated pipeline should migrate, but shared-host path/cache
+                // issues have left empty SQLite files before — ensure schema exists.
+                if (! Schema::hasTable('users')) {
+                    Artisan::call('migrate', [
+                        '--force' => true,
+                        '--path' => 'database/migrations/tenant',
+                        '--realpath' => false,
+                    ]);
+                }
+
+                if (! Schema::hasTable('users')) {
+                    throw new \RuntimeException(
+                        __('Shop database could not be prepared. Please try again or contact support.')
+                    );
+                }
+
+                $owner = User::create([
+                    'name' => $data['full_name'] ?? null,
+                    'email' => $data['email'],
+                    'password' => bcrypt($data['password']),
+                    'is_owner' => true,
+                    'email_verified_at' => now(),
+                ]);
+
+                About::create([
+                    'shop_name' => $shopName,
+                    'shop_location' => $data['shop_location'] ?? null,
+                    'business_type' => $data['business_type'] ?? null,
+                    'other_business_type' => $data['other_business_type'] ?? null,
+                ]);
+
+                Artisan::call('db:seed', [
+                    '--class' => 'PermissionSeeder',
+                    '--force' => true,
+                ]);
+                Artisan::call('db:seed', [
+                    '--class' => 'PaymentMethodSeeder',
+                    '--force' => true,
+                ]);
+                Artisan::call('db:seed', [
+                    '--class' => 'CategorySeeder',
+                    '--force' => true,
+                ]);
+                $owner->assignRole(Role::admin);
+            });
+
+            $this->sendRegistrationEmail(
+                tenant: $tenant,
+                ownerEmail: $email,
+                shopName: (string) $shopName,
+                domain: (string) ($data['domain'] ?? ''),
+                password: (string) ($data['password'] ?? ''),
+            );
+
+            return $tenant;
+        } catch (Throwable $e) {
+            Log::error('Shop registration failed; rolling back tenant', [
+                'tenant_id' => $tenant?->id ?? $name,
+                'email' => $email,
+                'exception' => $e::class,
+                'message' => $e->getMessage(),
+            ]);
+
+            if ($tenant) {
+                $this->rollbackFailedTenant($tenant);
+            } else {
+                $this->clearStaleShopDatabase($name);
+                Tenant::query()->whereKey($name)->delete();
+            }
+
+            if ($e instanceof \RuntimeException) {
+                throw $e;
+            }
+
+            throw new \RuntimeException(
+                __('Shop setup failed: :message', [
+                    'message' => mb_substr($e->getMessage(), 0, 240),
+                ]),
+                previous: $e
+            );
+        }
+    }
+
+    protected function sendRegistrationEmail(
+        Tenant $tenant,
+        string $ownerEmail,
+        string $shopName,
+        string $domain,
+        string $password,
+    ): void {
+        $shopUrl = 'https://'.ltrim($domain, '/').'/member';
+        $passwordLength = max(8, strlen($password));
+        $notification = new DomainCreated(
+            shopUrl: $shopUrl,
+            shopName: $shopName,
+            username: $ownerEmail,
+            passwordMask: str_repeat('*', $passwordLength),
+        );
+
+        try {
+            Notification::route('mail', $ownerEmail)->notify($notification);
+        } catch (Throwable $e) {
+            Log::error('Failed to send shop registration email', [
+                'email' => $ownerEmail,
+                'tenant_id' => $tenant->id,
+                'message' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    protected function clearStaleShopDatabase(string $name): void
+    {
+        foreach (['kipit_'.$name, 'kipit_'.$name.'.sqlite'] as $dbName) {
+            $path = database_path($dbName);
+            if (is_file($path)) {
+                @unlink($path);
+            }
+        }
+    }
+
+    protected function rollbackFailedTenant(Tenant $tenant): void
+    {
+        $dbName = null;
+        try {
+            $dbName = $tenant->database()->getName();
+        } catch (Throwable $e) {
+            $dbName = 'kipit_'.$tenant->getTenantKey();
+        }
+
+        try {
+            $tenant->delete();
+        } catch (Throwable $e) {
+            Log::error('Failed to roll back incomplete tenant after registration error', [
+                'tenant_id' => $tenant->id,
+                'message' => $e->getMessage(),
+            ]);
+        }
+
+        if (is_string($dbName) && $dbName !== '') {
+            $path = database_path($dbName);
+            if (is_file($path)) {
+                @unlink($path);
+            }
+        }
+
+        $this->clearStaleShopDatabase((string) $tenant->getTenantKey());
     }
 }

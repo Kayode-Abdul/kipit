@@ -101,9 +101,32 @@ class DesktopProvisionService
             $settings = $manifest['settings'] ?? [];
             $counts = [];
 
+            $checkpoint = \App\Helpers\DesktopHelper::getProvisionCheckpoint();
+            $resumeTable = null;
+            $resumeAfterId = 0;
+            $skipUntilResume = false;
+
+            if (is_array($checkpoint)
+                && ($checkpoint['server_url'] ?? null) === $serverUrl
+                && ! empty($checkpoint['table'])
+            ) {
+                $resumeTable = (string) $checkpoint['table'];
+                $resumeAfterId = (int) ($checkpoint['after_id'] ?? 0);
+                $counts = is_array($checkpoint['counts'] ?? null) ? $checkpoint['counts'] : [];
+                $skipUntilResume = true;
+                Log::info("Resuming desktop provision from {$resumeTable} after_id={$resumeAfterId}");
+            }
+
             foreach ($tables as $tableName) {
-                $afterId = 0;
-                $inserted = 0;
+                if ($skipUntilResume) {
+                    if ($tableName !== $resumeTable) {
+                        continue;
+                    }
+                    $skipUntilResume = false;
+                }
+
+                $afterId = ($tableName === $resumeTable) ? $resumeAfterId : 0;
+                $inserted = (int) ($counts[$tableName] ?? 0);
 
                 do {
                     $chunkResponse = Http::timeout($timeout)
@@ -116,9 +139,24 @@ class DesktopProvisionService
                         ]);
 
                     if (! ($chunkResponse->successful() && $chunkResponse->json('success'))) {
+                        \App\Helpers\DesktopHelper::storeProvisionCheckpoint([
+                            'server_url' => $serverUrl,
+                            'table' => $tableName,
+                            'after_id' => $afterId,
+                            'counts' => $counts,
+                            'tables' => $tables,
+                            'features' => $features,
+                            'settings' => $settings,
+                        ]);
+
                         return [
                             'success' => false,
-                            'message' => $chunkResponse->json('message', "Failed to download table {$tableName}."),
+                            'message' => $chunkResponse->json('message', "Failed to download table {$tableName}.").' Progress saved — retry to resume.',
+                            'resumable' => true,
+                            'checkpoint' => [
+                                'table' => $tableName,
+                                'after_id' => $afterId,
+                            ],
                         ];
                     }
 
@@ -135,6 +173,19 @@ class DesktopProvisionService
                             $this->downloadProductImages($serverUrl, $records, $timeout);
                         }
                     }
+
+                    $counts[$tableName] = $inserted;
+
+                    // Persist after each successful chunk so a crash mid-table can resume.
+                    \App\Helpers\DesktopHelper::storeProvisionCheckpoint([
+                        'server_url' => $serverUrl,
+                        'table' => $tableName,
+                        'after_id' => $afterId,
+                        'counts' => $counts,
+                        'tables' => $tables,
+                        'features' => $features,
+                        'settings' => $settings,
+                    ]);
                 } while ($hasMore);
 
                 $counts[$tableName] = $inserted;
@@ -144,6 +195,7 @@ class DesktopProvisionService
             // even when older servers only returned them as side-channel maps.
             $this->seedSettingsMap($settings);
             $this->seedFeaturesMap($features);
+            \App\Helpers\DesktopHelper::clearProvisionCheckpoint();
 
             return [
                 'success' => true,
@@ -160,7 +212,8 @@ class DesktopProvisionService
         } catch (\Illuminate\Http\Client\ConnectionException $e) {
             return [
                 'success' => false,
-                'message' => 'Connection lost during data download. Please try again.',
+                'message' => 'Connection lost during data download. Progress saved if any — retry to resume.',
+                'resumable' => true,
             ];
         } catch (\Throwable $e) {
             Log::error("Desktop provision download error: {$e->getMessage()}");

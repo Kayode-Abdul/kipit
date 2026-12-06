@@ -21,6 +21,7 @@
   </testsuites>
   <php>
     <env name="APP_ENV" value="testing"/>
+    <env name="APP_KEY" value="base64:LBjssn+d5IhFzVud6YqQMezXtFSyNMF1UGFdiNWIpO4="/>
     <env name="BCRYPT_ROUNDS" value="4"/>
     <server name="CACHE_DRIVER" value="array"/>
     <env name="DB_CONNECTION" value="testing"/>
@@ -31,6 +32,7 @@
     <env name="QUEUE_CONNECTION" value="sync"/>
     <env name="SESSION_DRIVER" value="array"/>
     <env name="TELESCOPE_ENABLED" value="false"/>
+    <env name="PAYSTACK_SECRET_KEY" value="sk_test_webhook"/>
   </php>
   <source>
     <include>

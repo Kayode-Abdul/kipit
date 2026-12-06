@@ -5,9 +5,13 @@ namespace App\Providers;
 use App\Models\Tenants\User;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Pennant\Feature;
+use League\Flysystem\Filesystem;
+use Masbug\Flysystem\GoogleDriveAdapter;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -79,6 +83,35 @@ class AppServiceProvider extends ServiceProvider
 
         Feature::resolveScopeUsing(fn ($driver) => null);
         Feature::discover();
+
+        // Google Drive disk (masbug/flysystem-google-drive-ext) — required for backup uploads.
+        Storage::extend('google', function ($app, array $config) {
+            $options = [];
+
+            if (! empty($config['teamDriveId'] ?? null)) {
+                $options['teamDriveId'] = $config['teamDriveId'];
+            }
+
+            if (! empty($config['sharedFolderId'] ?? null)) {
+                $options['sharedFolderId'] = $config['sharedFolderId'];
+            }
+
+            $client = new \Google\Client();
+            $client->setClientId((string) ($config['clientId'] ?? ''));
+            $client->setClientSecret((string) ($config['clientSecret'] ?? ''));
+            $client->refreshToken((string) ($config['refreshToken'] ?? ''));
+            $client->setApplicationName(config('app.name', 'Kipit POS'));
+
+            $service = new \Google\Service\Drive($client);
+            $adapter = new GoogleDriveAdapter(
+                $service,
+                (string) ($config['folder'] ?? '/'),
+                $options
+            );
+            $driver = new Filesystem($adapter);
+
+            return new FilesystemAdapter($driver, $adapter, $config);
+        });
 
         // Desktop: keep uploaded media in the writable userData storage path
         // (app bundle public/storage is not reliable for sync'd product images).

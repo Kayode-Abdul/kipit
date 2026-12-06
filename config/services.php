@@ -36,4 +36,16 @@ return [
         'secret_key' => env('PAYSTACK_SECRET_KEY'),
     ],
 
+    /*
+    | Optional Slack/Discord/generic JSON webhook for production exception alerts.
+    | Leave empty to disable (shared-host friendly — no vendor APM required).
+    | Prefer SENTRY_LARAVEL_DSN for full APM; webhook is a lightweight fallback.
+    */
+    'error_webhook_url' => env('ERROR_WEBHOOK_URL'),
+
+    /*
+    | When true, ProductionErrorReporter runs outside production (for tests).
+    */
+    'error_reporting_force' => (bool) env('ERROR_REPORTING_FORCE', false),
+
 ];

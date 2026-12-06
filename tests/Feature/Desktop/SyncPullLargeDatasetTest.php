@@ -16,9 +16,15 @@ use function Pest\Laravel\actingAs;
 uses(RefreshDatabaseWithTenant::class);
 
 /**
- * Step-by-step verification that a logged-in desktop sync client can pull 200,000+ rows.
+ * Step-by-step verification that a logged-in desktop sync client can pull large row sets.
+ * Override with SYNC_STRESS_TARGET (default 200000; CI uses a smaller timed target).
  */
-const SYNC_STRESS_TARGET = 200_000;
+function syncStressTarget(): int
+{
+    $target = (int) env('SYNC_STRESS_TARGET', 200_000);
+
+    return max(1_000, $target);
+}
 
 function seedMembersForSyncPull(int $total): void
 {
@@ -68,7 +74,8 @@ test('step 1: logged-in user can access sync pull endpoint', function () {
         ]);
 });
 
-test('step 2–3: authenticated pull paginates through 200,000+ member rows', function () {
+test('step 2–3: authenticated pull paginates through large member row sets', function () {
+    $target = syncStressTarget();
     $user = User::first();
     $token = $user->createToken('Kipit Desktop Test', ['desktop-sync'])->plainTextToken;
 
@@ -80,9 +87,9 @@ test('step 2–3: authenticated pull paginates through 200,000+ member rows', fu
         });
     }
 
-    seedMembersForSyncPull(SYNC_STRESS_TARGET);
+    seedMembersForSyncPull($target);
 
-    expect(DB::table('members')->count())->toBeGreaterThanOrEqual(SYNC_STRESS_TARGET);
+    expect(DB::table('members')->count())->toBeGreaterThanOrEqual($target);
 
     $membersPulled = 0;
     $pages = 0;
@@ -114,7 +121,7 @@ test('step 2–3: authenticated pull paginates through 200,000+ member rows', fu
         expect($pages)->toBeLessThan(500);
     } while ($hasMore);
 
-    expect($membersPulled)->toBeGreaterThanOrEqual(SYNC_STRESS_TARGET);
+    expect($membersPulled)->toBeGreaterThanOrEqual($target);
     expect($pages)->toBeGreaterThan(1);
 })->group('sync-stress');
 
@@ -145,8 +152,8 @@ test('step 4: desktop sync:run resumes across runs until backlog is fully pulled
         'sync.assume_online' => true,
     ]);
 
-    // Capacity check: default settings can express a 200k+ backlog via cursors.
-    expect($batchSize * 401)->toBeGreaterThanOrEqual(SYNC_STRESS_TARGET);
+    // Capacity check: default settings can express a large backlog via cursors.
+    expect($batchSize * 401)->toBeGreaterThanOrEqual(syncStressTarget());
 
     Cache::flush();
 
@@ -213,9 +220,10 @@ test('step 4: desktop sync:run resumes across runs until backlog is fully pulled
     expect(Cache::get('sync_pull_cursor'))->toBeNull();
 })->group('sync-stress');
 
-test('step 5: desktop sync:run can consume a 200,000+ fake pull stream via resume', function () {
+test('step 5: desktop sync:run can consume a large fake pull stream via resume', function () {
+    $target = syncStressTarget();
     $batchSize = 2_000;
-    $total = SYNC_STRESS_TARGET + 2_000; // 202,000
+    $total = $target + 2_000;
     $totalPages = (int) ceil($total / $batchSize);
     $page = 0;
     $recordsSeen = 0;
@@ -225,7 +233,7 @@ test('step 5: desktop sync:run can consume a 200,000+ fake pull stream via resum
 
     config([
         'sync.batch_size' => $batchSize,
-        // ~40k rows/run → ~6 runs for 202k without merging heavy payloads into SQLite.
+        // ~40k rows/run → multiple runs for large targets without huge single payloads.
         'sync.max_pull_batches_per_run' => 20,
         'sync.http_timeout' => 30,
         'sync.assume_online' => true,
@@ -282,7 +290,7 @@ test('step 5: desktop sync:run can consume a 200,000+ fake pull stream via resum
         expect($runs)->toBeLessThan(30);
     } while (true);
 
-    expect($recordsSeen)->toBeGreaterThanOrEqual(SYNC_STRESS_TARGET);
-    expect(DB::table('members')->count())->toBeGreaterThanOrEqual(SYNC_STRESS_TARGET);
+    expect($recordsSeen)->toBeGreaterThanOrEqual($target);
+    expect(DB::table('members')->count())->toBeGreaterThanOrEqual($target);
     expect($runs)->toBeGreaterThan(1);
 })->group('sync-stress');

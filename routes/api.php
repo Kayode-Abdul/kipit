@@ -9,13 +9,7 @@ Route::group(['prefix' => 'domain'], function ()
         ->name('register');
 });
 
-Route::get('/test', function ()
-{
-    return response()->json([
-        'message' => 'Success!',
-    ]);
-});
-
 Route::post('/webhooks/paystack', [\App\Http\Controllers\Api\PaystackWebhookController::class, 'handle'])
-    ->name('webhooks.paystack');
+    ->name('webhooks.paystack')
+    ->middleware('throttle:webhook');
 

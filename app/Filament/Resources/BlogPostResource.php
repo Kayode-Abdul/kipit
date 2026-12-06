@@ -50,11 +50,24 @@ class BlogPostResource extends Resource
                 ->columnSpanFull(),
             Forms\Components\RichEditor::make('body')
                 ->required()
-                ->columnSpanFull(),
+                ->columnSpanFull()
+                ->fileAttachmentsDisk(config('filesystems.upload_disk', 'public'))
+                ->fileAttachmentsDirectory('blog')
+                ->fileAttachmentsVisibility('public')
+                ->getUploadedAttachmentUrlUsing(function (?string $file): ?string {
+                    if (! filled($file)) {
+                        return null;
+                    }
+
+                    // Root-relative URL so images work even if APP_URL is wrong on shared hosting.
+                    return '/storage/'.ltrim($file, '/');
+                }),
             Forms\Components\FileUpload::make('cover_image')
                 ->image()
-                ->directory('blog')
+                ->directory('blog/covers')
                 ->disk(config('filesystems.upload_disk', 'public'))
+                ->visibility('public')
+                ->imagePreviewHeight('200')
                 ->nullable(),
             Forms\Components\Select::make('status')
                 ->options([

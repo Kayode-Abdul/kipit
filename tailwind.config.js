@@ -1,7 +1,7 @@
 import defaultTheme from "tailwindcss/defaultTheme";
 import preset from './vendor/filament/support/tailwind.config.preset'
-
 import forms from "@tailwindcss/forms";
+import typography from "@tailwindcss/typography";
 
 /** @type {import('tailwindcss').Config} */
 export default {
@@ -33,6 +33,6 @@ export default {
 
   plugins: [
     forms,
-    require('@tailwindcss/typography'),
+    typography,
   ],
 };

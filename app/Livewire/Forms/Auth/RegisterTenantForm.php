@@ -107,15 +107,21 @@ class RegisterTenantForm extends Component implements HasForms
             Wizard\Step::make(__('Shop Domain'))
                 ->schema([
                     TextInput::make('domain')
-                        ->label('Domain')
+                        ->label(__('Domain'))
+                        ->required()
+                        ->live(onBlur: true)
+                        ->afterStateUpdated(fn (?string $state, callable $set) => $set('domain', strtolower(trim((string) $state))))
+                        ->dehydrateStateUsing(fn (?string $state): string => strtolower(trim((string) $state)))
                         ->rules(['unique:tenants,id', new Domain])
+                        ->validationAttribute(__('domain'))
                         ->suffix('.'.config('tenancy.central_domains')[0])
-                        ->helperText(__('No spaces are allowed in a domain name. Use letters, numbers, and hyphens only (e.g. my-shop).'))
-                        ->hint(__('No spaces allowed'))
+                        ->helperText(__('Lowercase letters, numbers, and hyphens only (e.g. my-shop). No spaces.'))
+                        ->hint(__('No spaces / use lowercase'))
                         ->hintColor('warning')
                         ->extraInputAttributes([
                             'autocomplete' => 'off',
                             'spellcheck' => 'false',
+                            'autocapitalize' => 'none',
                         ]),
                 ])
                 ->icon('heroicon-o-globe-alt'),
@@ -154,8 +160,10 @@ class RegisterTenantForm extends Component implements HasForms
                                     <x-filament::button
                                         size="sm"
                                         wire:click="create"
+                                        wire:loading.attr="disabled"
                                     >
-                                        Submit
+                                        <span wire:loading.remove wire:target="create">Submit</span>
+                                        <span wire:loading wire:target="create">Creating…</span>
                                     </x-filament::button>
                                   BLADE))),
             ])
@@ -164,7 +172,19 @@ class RegisterTenantForm extends Component implements HasForms
 
     public function create(RegisterTenant $registerTenant): void
     {
-        $data = $this->form->getState();
+        try {
+            $data = $this->form->getState();
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $first = collect($e->errors())->flatten()->first() ?: __('Please fix the highlighted fields.');
+            Notification::make()
+                ->title(__('Please check the form'))
+                ->body((string) $first)
+                ->danger()
+                ->send();
+
+            throw $e;
+        }
+
         $activationKeyStr = $data['activation_key'] ?? null;
 
         $data = array_merge($data, [
@@ -174,7 +194,7 @@ class RegisterTenantForm extends Component implements HasForms
 
         try {
             $tenant = $registerTenant->create($data);
-            
+
             if ($activationKeyStr) {
                 $activationKey = \App\Models\ActivationKey::where('key', $activationKeyStr)->first();
                 if ($activationKey) {
@@ -185,22 +205,28 @@ class RegisterTenantForm extends Component implements HasForms
                 }
             }
 
+            Notification::make()
+                ->title(__('Shop created'))
+                ->body(__('Check your email for the shop link. You can also open it now.'))
+                ->success()
+                ->send();
+
             $securedDomain = 'https://'.$data['domain'].'/member';
 
             $this->redirect($securedDomain);
-        } catch (\RuntimeException $e) {
-            Notification::make()
-                ->title(__('Shop limit reached'))
-                ->body($e->getMessage())
-                ->danger()
-                ->send();
         } catch (\Throwable $e) {
             report($e);
+            $message = $e->getMessage() !== ''
+                ? $e->getMessage()
+                : __('Please try again or contact support.');
+
             Notification::make()
                 ->title(__('Could not create this shop'))
-                ->body(__('Please try again or contact support.'))
+                ->body($message)
                 ->danger()
                 ->send();
+
+            $this->addError('data.domain', $message);
         }
     }
 

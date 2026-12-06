@@ -44,8 +44,14 @@ opencode.json
 
 # Local tenant SQLite / runtime flags (do not commit shop data)
 /database/kipit_*
+/database/db_*
+/database/tenanttest_*
 /kipit.migrated_v3
 /public/kipit.migrated_v3
 /kipit.lock
 /public/kipit.lock
 **/.DS_Store
+
+# Ad-hoc local packaging dumps
+/untitled folder/
+/untitled folded.zip

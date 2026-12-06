@@ -122,10 +122,18 @@ $subscribe = function () {
             </a>
           </div>
 
+          @php
+            $navLink = 'font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-kipit-primary rounded';
+            $navIdle = 'text-gray-700 hover:text-gray-900';
+            $navActive = 'text-kipit-primary hover:text-orange-700';
+            $isDownload = request()->is('download');
+            $isBlog = request()->is('blog', 'blog/*');
+            $isPricing = request()->is('pricing');
+          @endphp
           <nav class="relative items-center hidden px-4 mt-2 space-x-5 font-medium leading-10 md:flex md:flex-grow-0 md:flex-shrink-0 md:mt-0 md:text-right" aria-label="Primary">
-            <a href="/download" class="font-medium text-gray-700 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-kipit-primary rounded">Download</a>
-            <a href="/blog" class="font-medium text-gray-700 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-kipit-primary rounded">Blog</a>
-            <a href="/pricing" class="font-medium text-kipit-primary hover:text-orange-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-kipit-primary rounded">Pricing</a>
+            <a href="{{ route('download') }}" class="{{ $navLink }} {{ $isDownload ? $navActive : $navIdle }}" @if($isDownload) aria-current="page" @endif>Download</a>
+            <a href="{{ route('blog.index') }}" class="{{ $navLink }} {{ $isBlog ? $navActive : $navIdle }}" @if($isBlog) aria-current="page" @endif>Blog</a>
+            <a href="{{ route('pricing') }}" class="{{ $navLink }} {{ $isPricing ? $navActive : $navIdle }}" @if($isPricing) aria-current="page" @endif>Pricing</a>
             <a href="/member/login"
               class="bg-gray-100 text-gray-800 md:w-auto w-full px-8 py-3 rounded-full flex items-center justify-center font-medium text-lg focus-visible:ring-offset-2 focus-visible:ring-2 focus-visible:ring-gray-400 hover:text-gray-900"
             >Login</a>
@@ -159,9 +167,9 @@ $subscribe = function () {
                 <button type="button" class="px-3 py-1 rounded bg-kipit-primary" @click="open = false" aria-label="Close menu">Close</button>
               </div>
               <nav class="flex flex-col" aria-label="Mobile">
-                <a href="/download" class="px-6 py-3 text-sm font-medium">Download</a>
-                <a href="/blog" class="px-6 py-3 text-sm font-medium">Blog</a>
-                <a href="/pricing" class="px-6 py-3 text-sm font-medium">Pricing</a>
+                <a href="{{ route('download') }}" class="px-6 py-3 text-sm font-medium {{ $isDownload ? 'bg-gray-800 text-kipit-primary' : '' }}" @if($isDownload) aria-current="page" @endif>Download</a>
+                <a href="{{ route('blog.index') }}" class="px-6 py-3 text-sm font-medium {{ $isBlog ? 'bg-gray-800 text-kipit-primary' : '' }}" @if($isBlog) aria-current="page" @endif>Blog</a>
+                <a href="{{ route('pricing') }}" class="px-6 py-3 text-sm font-medium {{ $isPricing ? 'bg-gray-800 text-kipit-primary' : '' }}" @if($isPricing) aria-current="page" @endif>Pricing</a>
                 <a href="/member/login" class="px-6 py-3 text-sm font-medium">Login</a>
                 <a href="{{ route('auth.register') }}" class="px-6 py-3 text-sm font-medium">Register POS</a>
               </nav>

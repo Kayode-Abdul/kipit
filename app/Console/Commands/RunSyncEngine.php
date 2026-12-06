@@ -62,7 +62,9 @@ class RunSyncEngine extends Command
     public function handle()
     {
         $this->info('Starting Offline Sync Engine...');
-        Cache::put('sync_engine_running', true, 900);
+        // Large shops can run >15m across resume ticks; keep the flag for up to 2h.
+        Cache::put('sync_engine_running', true, 7200);
+        app(\App\Services\SqliteConnectionTuner::class)->tune();
 
         try {
             $apiToken = \App\Helpers\DesktopHelper::getSyncToken() ?? env('SYNC_LIVE_SERVER_TOKEN', '');
@@ -82,8 +84,9 @@ class RunSyncEngine extends Command
                 || now()->diffInMinutes($lastVerifiedAt) >= $verifyMinutes;
 
             if (! $preferCloud && $shouldVerify) {
-                $check = $integrity->verify();
+                $check = $integrity->verifyForSync();
                 Cache::put('integrity_last_verified_at', now(), 86400);
+                $this->line('Integrity ('.$check['mode'].'): '.$check['message']);
                 if (! $check['valid']) {
                     $preferCloud = true;
                     $integrity->markCloudWinsRepair();
@@ -94,7 +97,7 @@ class RunSyncEngine extends Command
                     app(\App\Services\SyncDriftRepairService::class)->purgeBusinessTablesForRepair();
                 }
             } elseif (! $preferCloud) {
-                $this->line("Skipped integrity full scan (next due within {$verifyMinutes}m).");
+                $this->line("Skipped integrity scan (next due within {$verifyMinutes}m).");
             } else {
                 $this->warn('Cloud-wins repair mode active — local push skipped.');
             }
@@ -107,6 +110,7 @@ class RunSyncEngine extends Command
             }
 
             $pulledAny = $this->pullRemoteData($apiToken, $preferCloud);
+            $mediaProcessed = $this->processMediaQueue($apiToken);
 
             // Role/permission rows may have changed; refresh Spatie cache for offline Gate checks.
             try {
@@ -134,11 +138,17 @@ class RunSyncEngine extends Command
                 Log::warning('Post-sync integrity refresh failed: '.$e->getMessage());
             }
 
+            $mediaPending = count(Cache::get('sync_media_queue', []));
             Cache::put('sync_last_metrics', [
                 'at' => now()->toDateTimeString(),
                 'pushed' => $pushedAny,
                 'pulled' => $pulledAny,
                 'prefer_cloud' => $preferCloud,
+                'push_pending' => (bool) Cache::get('sync_push_state'),
+                'pull_pending' => (bool) Cache::get('sync_pull_cursor'),
+                'provision_pending' => (bool) \App\Helpers\DesktopHelper::getProvisionCheckpoint(),
+                'media_pending' => $mediaPending,
+                'media_processed' => $mediaProcessed,
             ], 86400);
 
             $this->info('Sync Cycle Complete.');
@@ -155,15 +165,44 @@ class RunSyncEngine extends Command
         $this->info("Gathering local records for Push (batch size {$this->batchSize})...");
         $uploadDisk = config('filesystems.upload_disk', 'public');
         $pushedAny = false;
+        $batches = 0;
+        $maxBatches = max(0, (int) config('sync.max_push_batches_per_run', 100));
+        $failedTables = [];
+
+        $state = Cache::get('sync_push_state');
+        $resumeTable = is_array($state) ? ($state['table'] ?? null) : null;
+        $resumeAfterId = is_array($state) ? (int) ($state['after_id'] ?? 0) : 0;
+        $skipUntilResume = is_string($resumeTable) && $resumeTable !== '';
+
+        if ($skipUntilResume) {
+            $this->line("Resuming push from {$resumeTable} after id {$resumeAfterId}.");
+        }
 
         foreach ($this->tables as $tableName) {
+            if ($skipUntilResume) {
+                if ($tableName !== $resumeTable) {
+                    continue;
+                }
+                $skipUntilResume = false;
+            }
+
             if (! Schema::hasTable($tableName) || ! Schema::hasColumn($tableName, 'is_synced')) {
                 continue;
             }
 
-            $afterId = 0;
+            $afterId = ($tableName === $resumeTable) ? $resumeAfterId : 0;
 
             do {
+                if ($maxBatches > 0 && $batches >= $maxBatches) {
+                    Cache::put('sync_push_state', [
+                        'table' => $tableName,
+                        'after_id' => $afterId,
+                    ], 86400);
+                    $this->warn("Reached max {$maxBatches} push batches this run; will resume {$tableName} after id {$afterId} on next sync.");
+
+                    return $pushedAny;
+                }
+
                 $unsyncedRecords = DB::table($tableName)
                     ->where('is_synced', false)
                     ->where('id', '>', $afterId)
@@ -175,8 +214,7 @@ class RunSyncEngine extends Command
                     break;
                 }
 
-                $pushedAny = true;
-                $afterId = (int) $unsyncedRecords->last()->id;
+                $pageAfterId = (int) $unsyncedRecords->last()->id;
 
                 // Batch-load FK → sync_id maps once per page (avoids N+1 on large pushes).
                 $fkLookups = [];
@@ -197,7 +235,11 @@ class RunSyncEngine extends Command
                     $record = (array) $item;
 
                     if ($tableName === 'products' && ! empty($record['hero_images'])) {
-                        $this->pushProductImages($record, $apiToken, $uploadDisk);
+                        if (config('sync.sync_media_inline', false)) {
+                            $this->pushProductImages($record, $apiToken, $uploadDisk);
+                        } else {
+                            $this->enqueueProductImages($record, 'push');
+                        }
                     }
 
                     foreach ($this->foreignKeyMapping as $foreignKey => $refTable) {
@@ -223,23 +265,34 @@ class RunSyncEngine extends Command
                         if (! empty($syncIds)) {
                             DB::table($tableName)->whereIn('sync_id', $syncIds)->update(['is_synced' => true]);
                         }
+                        $afterId = $pageAfterId;
+                        $batches++;
+                        $pushedAny = true;
                         $this->line("Pushed {$unsyncedRecords->count()} row(s) from {$tableName}.");
                     } else {
                         $this->error("Live Server rejected push for {$tableName}: ".$response->body());
-
-                        return $pushedAny;
+                        $failedTables[] = $tableName;
+                        // Skip this table; remaining tables still get a chance this run.
+                        break;
                     }
                 } catch (\Exception $e) {
                     $this->error("Failed to push {$tableName}: ".$e->getMessage());
-
-                    return $pushedAny;
+                    $failedTables[] = $tableName;
+                    break;
                 }
             } while ($unsyncedRecords->count() === $this->batchSize);
+        }
+
+        if ($failedTables !== []) {
+            $this->warn('Push continued after table failure(s): '.implode(', ', array_unique($failedTables)));
         }
 
         if (! $pushedAny) {
             $this->line('No local changes to push.');
         }
+
+        // Finished all tables (or skipped unfinished failed ones without a batch cap).
+        Cache::forget('sync_push_state');
 
         return $pushedAny;
     }
@@ -499,8 +552,102 @@ class RunSyncEngine extends Command
 
         // Media HTTP outside DB transactions (shared-host / SQLite friendly).
         foreach ($pendingProductImages as $recordData) {
-            $this->pullProductImages($recordData, $uploadDisk);
+            if (config('sync.sync_media_inline', false)) {
+                $this->pullProductImages($recordData, $uploadDisk);
+            } else {
+                $this->enqueueProductImages($recordData, 'pull');
+            }
         }
+    }
+
+    /**
+     * Queue product images for a later bounded drain (keeps row sync fast at 200k+).
+     *
+     * @param  array<string, mixed>  $record
+     */
+    protected function enqueueProductImages(array $record, string $direction): void
+    {
+        $images = $this->parseHeroImages($record['hero_images'] ?? null);
+        if ($images === []) {
+            return;
+        }
+
+        $queue = Cache::get('sync_media_queue', []);
+        if (! is_array($queue)) {
+            $queue = [];
+        }
+
+        foreach ($images as $imagePath) {
+            $imagePath = ltrim((string) $imagePath, '/');
+            if ($imagePath === '' || str_starts_with($imagePath, 'http://') || str_starts_with($imagePath, 'https://')) {
+                continue;
+            }
+
+            $key = $direction.'|'.$imagePath;
+            $queue[$key] = [
+                'path' => $imagePath,
+                'direction' => $direction,
+            ];
+        }
+
+        Cache::put('sync_media_queue', $queue, 86400);
+    }
+
+    protected function processMediaQueue(string $apiToken): int
+    {
+        $queue = Cache::get('sync_media_queue', []);
+        if (! is_array($queue) || $queue === []) {
+            return 0;
+        }
+
+        $max = max(0, (int) config('sync.max_media_per_run', 25));
+        if ($max === 0) {
+            return 0;
+        }
+
+        $uploadDisk = config('filesystems.upload_disk', 'public');
+        $processed = 0;
+        $remaining = $queue;
+
+        foreach ($queue as $key => $item) {
+            if ($processed >= $max) {
+                break;
+            }
+
+            $path = ltrim((string) ($item['path'] ?? ''), '/');
+            $direction = (string) ($item['direction'] ?? 'pull');
+            if ($path === '') {
+                unset($remaining[$key]);
+
+                continue;
+            }
+
+            try {
+                if ($direction === 'push') {
+                    $this->pushProductImages(['hero_images' => [$path]], $apiToken, $uploadDisk);
+                } else {
+                    $this->pullProductImages(['hero_images' => [$path]], $uploadDisk);
+                }
+                $processed++;
+                unset($remaining[$key]);
+            } catch (\Throwable $e) {
+                $this->error("Media queue item failed ({$direction} {$path}): ".$e->getMessage());
+                // Keep item for retry next run.
+            }
+        }
+
+        if ($remaining === []) {
+            Cache::forget('sync_media_queue');
+        } else {
+            Cache::put('sync_media_queue', $remaining, 86400);
+        }
+
+        if ($processed > 0) {
+            $left = count($remaining);
+            $this->line("Processed {$processed} media file(s); {$left} remaining in queue.");
+        }
+
+        return $processed;
     }
 
     protected function pullProductImages(array $recordData, string $uploadDisk): void

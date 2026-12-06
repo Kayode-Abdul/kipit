@@ -33,6 +33,7 @@ return [
      */
     'bootstrappers' => [
         Stancl\Tenancy\Bootstrappers\DatabaseTenancyBootstrapper::class,
+        App\Tenancy\Bootstrappers\SqlitePragmaBootstrapper::class,
         Stancl\Tenancy\Bootstrappers\CacheTenancyBootstrapper::class,
         Stancl\Tenancy\Bootstrappers\FilesystemTenancyBootstrapper::class,
         Stancl\Tenancy\Bootstrappers\QueueTenancyBootstrapper::class,
@@ -197,8 +198,10 @@ return [
      */
     'migration_parameters' => [
         '--force' => true, // This needs to be true to run migrations in production.
-        '--path' => [database_path('migrations/tenant')],
-        '--realpath' => true,
+        // Relative path (not database_path()) so config:cache does not bake a
+        // machine-specific absolute path that breaks tenants:migrate on deploy.
+        '--path' => ['database/migrations/tenant'],
+        '--realpath' => false,
     ],
 
     /**

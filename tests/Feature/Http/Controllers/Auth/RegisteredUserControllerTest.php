@@ -13,7 +13,15 @@ uses(RefreshDatabase::class);
 
 beforeEach(function () {
     config(['tenancy.central_domains' => ['localhost.com']]);
-    DB::statement('DROP DATABASE IF EXISTS kipit_tokotest');
+    $sqlitePath = database_path('kipit_tokotest');
+    if (is_file($sqlitePath)) {
+        @unlink($sqlitePath);
+    }
+    try {
+        DB::statement('DROP DATABASE IF EXISTS kipit_tokotest');
+    } catch (\Throwable $e) {
+        // SQLite-only installs have no MySQL DROP DATABASE.
+    }
 });
 it('user can create the tenant account', function () {
     Notification::fake();
@@ -36,15 +44,13 @@ it('user can create the tenant account', function () {
     ]);
 
     $tenant->run(function () {
-        $user = User::first();
-        Notification::assertSentTo(
-            [$user], DomainCreated::class
-        );
         $this->assertDatabaseHas('users', [
             'email' => 'test@mail.com',
             'is_owner' => true,
         ]);
     });
+
+    Notification::assertSentOnDemand(DomainCreated::class);
 });
 
 it('user cannot create the tenant business_type not in list', function () {

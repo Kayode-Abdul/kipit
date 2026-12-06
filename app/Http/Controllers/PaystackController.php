@@ -108,12 +108,8 @@ class PaystackController extends Controller
                 'line' => $e->getLine(),
             ]);
 
-            // Show the real error so shared-hosting debugging is possible.
-            return response(
-                '<h1>Paystack checkout error</h1><pre>'.e($e->getMessage()."\n".$e->getFile().':'.$e->getLine()).'</pre>'
-                .'<p><a href="/member/activation">Back to activation</a></p>',
-                500
-            );
+            return redirect('/member/activation')
+                ->with('error', __('Payment could not be started. Please try again or contact support.'));
         }
     }
 
@@ -140,7 +136,8 @@ class PaystackController extends Controller
         }
 
         $input = $request->getContent();
-        if ($signature !== hash_hmac('sha512', $input, trim($secretKey))) {
+        $expected = hash_hmac('sha512', $input, trim($secretKey));
+        if (! hash_equals($expected, (string) $signature)) {
             Log::warning('Paystack webhook failed: Invalid signature.');
 
             return response()->json(['status' => 'error', 'message' => 'Invalid signature'], 401);

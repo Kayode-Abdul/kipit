@@ -14,6 +14,22 @@ Route::middleware('maintenance.token')->group(function () {
 
         $output = [];
         $failed = false;
+        $tenantMigrationsPath = 'database/migrations/tenant';
+        $tenantMigrationsDir = base_path($tenantMigrationsPath);
+        $tenantMigrationFiles = is_dir($tenantMigrationsDir)
+            ? collect(\Illuminate\Support\Facades\File::files($tenantMigrationsDir))
+                ->map(fn ($f) => $f->getFilename())
+                ->sort()
+                ->values()
+                ->all()
+            : [];
+
+        $output[] = "=== Tenant migrations disk check ===\n"
+            ."path={$tenantMigrationsDir}\n"
+            .'exists='.(is_dir($tenantMigrationsDir) ? 'yes' : 'no')."\n"
+            .'file_count='.count($tenantMigrationFiles)."\n"
+            .'config_cached='.(app()->configurationIsCached() ? 'yes' : 'no')."\n"
+            .'latest='.(end($tenantMigrationFiles) ?: '(none)');
 
         try {
             // Central (landlord) migrations
@@ -23,6 +39,8 @@ Route::middleware('maintenance.token')->group(function () {
             $failed = true;
             $output[] = "=== Central migrate ERROR ===\n".$e->getMessage();
         }
+
+        $targetMigration = '2026_11_29_091500_add_more_composite_sync_indexes_for_scale';
 
         // Migrate each tenant separately so one missing DB cannot block the rest.
         foreach (\App\Tenant::query()->cursor() as $tenant) {
@@ -38,14 +56,50 @@ Route::middleware('maintenance.token')->group(function () {
                     $manager->createDatabase($tenant);
                 }
 
-                Artisan::call('tenants:migrate', [
-                    '--tenants' => [$tenantKey],
+                // Initialize tenancy ourselves so diagnostics + migrate hit the real shop DB
+                // (SQLite file under database/, not a MySQL schema of the same name).
+                tenancy()->initialize($tenant);
+
+                $conn = config('database.default');
+                $driver = (string) config("database.connections.{$conn}.driver");
+                $database = (string) config("database.connections.{$conn}.database");
+                $recorded = \Illuminate\Support\Facades\DB::table('migrations')
+                    ->where('migration', $targetMigration)
+                    ->exists();
+                $recordedCount = (int) \Illuminate\Support\Facades\DB::table('migrations')->count();
+                $onDiskNames = collect($tenantMigrationFiles)
+                    ->map(fn ($f) => str_ends_with($f, '.php') ? substr($f, 0, -4) : $f);
+                $pending = $onDiskNames
+                    ->diff(\Illuminate\Support\Facades\DB::table('migrations')->pluck('migration'))
+                    ->values()
+                    ->all();
+
+                $diag = "=== Tenant {$tenantKey} diagnose ({$dbName}) ===\n"
+                    ."connection={$conn}\n"
+                    ."driver={$driver}\n"
+                    ."database={$database}\n"
+                    ."migrations_rows={$recordedCount}\n"
+                    ."target_recorded=".($recorded ? 'yes' : 'no')."\n"
+                    .'pending_count='.count($pending)."\n"
+                    .'pending_latest='.(end($pending) ?: '(none)');
+
+                // Prefer plain migrate while tenant is initialized — avoids Artisan
+                // tenants:migrate edge cases on shared hosting.
+                Artisan::call('migrate', [
                     '--force' => true,
+                    '--path' => $tenantMigrationsPath,
+                    '--realpath' => false,
                 ]);
-                $output[] = "=== Tenant {$tenantKey} migrate ({$dbName}) ===\n".Artisan::output();
+                $output[] = $diag."\n\n=== Tenant {$tenantKey} migrate ===\n".Artisan::output();
             } catch (\Throwable $e) {
                 $failed = true;
                 $output[] = "=== Tenant {$tenantKey} ERROR ({$dbName}) ===\n".$e->getMessage();
+            } finally {
+                try {
+                    tenancy()->end();
+                } catch (\Throwable $e) {
+                    // ignore
+                }
             }
         }
 
@@ -56,9 +110,12 @@ Route::middleware('maintenance.token')->group(function () {
 
     Route::get('/__backup', function () {
         try {
-            Artisan::call('backup:run');
+            @set_time_limit(300);
+            // Shared hosts often disable proc_open (blocks Spatie mysqldump). Use PHP dump instead.
+            $exit = Artisan::call('backup:shared-host');
+            $body = Artisan::output() ?: "backup:shared-host finished with exit {$exit}\n";
 
-            return '<pre>'.e(Artisan::output()).'</pre>';
+            return response('<pre>'.e($body).'</pre>', $exit === 0 ? 200 : 500);
         } catch (\Throwable $e) {
             return response('<pre>'.e($e->getMessage()).'</pre>', 500);
         }
@@ -66,10 +123,54 @@ Route::middleware('maintenance.token')->group(function () {
 
     Route::get('/__queue', function () {
         try {
-            // Processes jobs and stops immediately when empty (perfect for hitting via a web cron job)
-            Artisan::call('queue:work', ['--stop-when-empty' => true]);
+            $default = (string) config('queue.default', 'sync');
+            if ($default === 'sync') {
+                return '<pre>QUEUE_CONNECTION=sync — no worker needed. Jobs run inline.</pre>';
+            }
 
-            return '<pre>'.e(Artisan::output()).'</pre>';
+            // Shared hosts often disable pcntl; avoid daemon worker (--stop-when-empty).
+            // Process jobs one-by-one with --once instead.
+            @set_time_limit(120);
+            $max = 50;
+            $processed = 0;
+            $lines = ["connection={$default}"];
+
+            for ($i = 0; $i < $max; $i++) {
+                $pending = \Illuminate\Support\Facades\DB::table('jobs')->count();
+                if ($pending === 0) {
+                    $lines[] = 'queue empty';
+                    break;
+                }
+
+                Artisan::call('queue:work', [
+                    '--once' => true,
+                    '--sleep' => 0,
+                    '--tries' => 3,
+                ]);
+                $processed++;
+                $lines[] = trim(Artisan::output()) ?: "processed job #{$processed} (pending was {$pending})";
+
+                if (\Illuminate\Support\Facades\DB::table('jobs')->count() >= $pending) {
+                    $lines[] = 'stopped: job count did not decrease (check failed_jobs)';
+                    break;
+                }
+            }
+
+            $lines[] = "done; processed={$processed}";
+
+            return '<pre>'.e(implode("\n", $lines)).'</pre>';
+        } catch (\Throwable $e) {
+            return response('<pre>'.e($e->getMessage()).'</pre>', 500);
+        }
+    });
+
+    // For hosts without shell cron: hit this every minute via cron-job.org / EasyCron.
+    Route::get('/__schedule', function () {
+        try {
+            @set_time_limit(120);
+            Artisan::call('schedule:run');
+
+            return '<pre>'.e(Artisan::output() ?: "schedule:run completed\n").'</pre>';
         } catch (\Throwable $e) {
             return response('<pre>'.e($e->getMessage()).'</pre>', 500);
         }
@@ -110,46 +211,44 @@ Route::middleware('maintenance.token')->group(function () {
         return '<pre>'.e(implode("\n", $lines)).'</pre>';
     });
 });
+// Serve uploaded files when the web server does not map /storage directly
+// (common on shared hosting). Also decrypts desktop-encrypted assets.
+// Hardened: path traversal blocked, sensitive prefixes denied, extension allowlist, realpath jail.
+Route::get('/storage/{path}', [\App\Http\Controllers\PublicStorageController::class, 'show'])
+    ->where('path', '.*')
+    ->name('public.storage');
+
 if (\App\Helpers\DesktopHelper::isDesktopApp()) {
     Route::get('/', function () {
         return redirect()->route('desktop.splash');
     });
-
-    Route::get('/storage/{path}', function (string $path) {
-        $uploadDisk = config('filesystems.upload_disk', 'public');
-        $candidates = [
-            \Illuminate\Support\Facades\Storage::disk($uploadDisk)->path($path),
-            public_path('storage/'.$path),
-            storage_path('app/public/'.$path),
-        ];
-
-        $fullPath = null;
-        foreach ($candidates as $candidate) {
-            if (is_string($candidate) && $candidate !== '' && file_exists($candidate)) {
-                $fullPath = $candidate;
-                break;
-            }
-        }
-
-        if (! $fullPath) {
-            abort(404);
-        }
-
-        $contents = \App\Services\FileEncryptionService::getDecryptedContents($fullPath);
-        if ($contents === '') {
-            abort(404);
-        }
-
-        $finfo = new \finfo(FILEINFO_MIME_TYPE);
-        $mime = $finfo->buffer($contents) ?: 'application/octet-stream';
-
-        return response($contents, 200)->header('Content-Type', $mime);
-    })->where('path', '.*');
 } else {
     Volt::route('/', 'pages/welcome');
 }
 Volt::route('/download', 'pages/download')->name('download');
 Volt::route('/pricing', 'pages/pricing')->name('pricing');
+
+Route::get('/receipts/{receipt}/download', function (\App\Models\AdminReceipt $receipt, \Illuminate\Http\Request $request) {
+    if (! $request->hasValidSignature()) {
+        abort(403, 'This download link has expired or is invalid.');
+    }
+
+    $token = (string) $request->query('token', '');
+    if (! hash_equals($receipt->downloadToken(), $token)) {
+        abort(403, 'Invalid download token.');
+    }
+
+    $contents = $receipt->pdfContents();
+    if ($contents === null) {
+        abort(404);
+    }
+
+    return response($contents, 200, [
+        'Content-Type' => 'application/pdf',
+        'Content-Disposition' => 'attachment; filename="receipt-'.$receipt->receipt_number.'.pdf"',
+        'Cache-Control' => 'private, no-store',
+    ]);
+})->name('admin.receipts.download');
 
 // Legal & Support static pages
 Route::view('/privacy', 'pages.legal.privacy')->name('privacy');
@@ -175,7 +274,9 @@ Route::get('/robots.txt', function () {
         'Disallow: /__migrate',
         'Disallow: /__backup',
         'Disallow: /__queue',
+        'Disallow: /__schedule',
         'Disallow: /clear-cache',
+        'Disallow: /receipts/',
         '',
         'Sitemap: '.url('/sitemap.xml'),
         '',

@@ -9,6 +9,8 @@ env:
   DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
   DB_DATABASE_TESTING: ${{ secrets.DB_DATABASE }}
   DB_HOST: "127.0.0.1"
+  PAYSTACK_SECRET_KEY: sk_test_ci
+  MAINTENANCE_TOKEN: ci-maintenance-token
 on:
   push:
     branches:
@@ -35,25 +37,29 @@ jobs:
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
     steps:
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
 
       - name: Setup php ${{ matrix.php-version }}
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php-version }}
           coverage: none
-          tools: php-cs-fixer, composer, phpunit
+          tools: composer
 
-      - name: Installing dependecies
-        run: composer install -q --no-ansi --no-interaction --no-scripts --no-suggest --no-progress --prefer-dist
+      - name: Installing dependencies
+        run: composer install -q --no-ansi --no-interaction --no-scripts --no-progress --prefer-dist
 
       - name: Setup laravel
-        run: >
-          php -r "file_exists('.env') || copy('.env.example', '.env');"
-          php artisan key:generate
+        run: |
+          if [ -f .env.testing ]; then cp .env.testing .env; fi
+          php artisan key:generate --force
 
       - name: Setup database Unit Test
         run: php artisan app:migrate-testing-database
 
-      - name: Setup database and Run Unit Test
-        run: bash test.sh
+      - name: Run Pest tests
+        # Exclude sync-stress (200k+ seed) from default CI; sync-scale multi-table stays in.
+        run: vendor/bin/pest --ci --exclude-group=sync-stress
+
+      - name: Sync scale smoke
+        run: vendor/bin/pest --ci --group=sync-scale

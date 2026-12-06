@@ -47,18 +47,19 @@ class LoginRequest extends FormRequest
         $this->ensureIsNotRateLimited();
 
         if (! Auth::guard('web')->attempt($this->only('email', 'password'), $this->boolean('remember'))) {
-            $user = User::where('email', $this->email)->first();
-            if ($user) {
-                if (! $user->hasVerifiedEmail()) {
-                    throw ValidationException::withMessages([
-                        'email' => 'Email is not verified, please check your email to verify your account',
-                    ]);
-                }
-            }
             RateLimiter::hit($this->throttleKey());
 
             throw ValidationException::withMessages([
                 'email' => __('auth.failed'),
+            ]);
+        }
+
+        /** @var User|null $user */
+        $user = Auth::guard('web')->user();
+        if ($user && is_null($user->email_verified_at)) {
+            Auth::guard('web')->logout();
+            throw ValidationException::withMessages([
+                'email' => 'Email is not verified, please check your email to verify your account',
             ]);
         }
 

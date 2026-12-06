@@ -48,7 +48,21 @@ expect()->extend('toBeOne', function () {
 
 function mockTenant(): Tenant
 {
-    DB::statement('DROP DATABASE IF EXISTS kipit_toko_testing');
+    try {
+        DB::statement('DROP DATABASE IF EXISTS kipit_toko_testing');
+    } catch (Throwable $e) {
+        // SQLite file-per-tenant (and some hosts) may not support DROP DATABASE.
+    }
+
+    foreach ([
+        database_path('kipit_toko_testing'),
+        database_path('kipit_toko_testing.sqlite'),
+    ] as $sqlitePath) {
+        if (is_file($sqlitePath)) {
+            @unlink($sqlitePath);
+        }
+    }
+
     Tenant::where('id', 'toko_testing')->delete();
     $data = [
         'name' => 'toko_testing',

@@ -19,7 +19,7 @@ return [
     |
     */
 
-    'name' => env('APP_NAME', 'Laravel'),
+    'name' => env('APP_NAME', 'Kipit POS'),
 
     /*
     |--------------------------------------------------------------------------
@@ -155,7 +155,7 @@ return [
     |--------------------------------------------------------------------------
     |
     | Required as ?token= or X-Maintenance-Token for /__migrate, /__backup,
-    | /__queue, and /clear-cache. Leave empty to keep those routes disabled.
+    | /__queue, /__schedule, and /clear-cache. Leave empty to keep those routes disabled.
     |
     */
 

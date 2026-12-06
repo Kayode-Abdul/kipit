@@ -125,13 +125,29 @@ class SyncController extends Controller
                 }
             }
 
+            $ms = (int) ((microtime(true) - $started) * 1000);
             Log::info('sync.push', [
                 'tenant' => tenant('id'),
                 'rows' => $rowCount,
-                'ms' => (int) ((microtime(true) - $started) * 1000),
+                'tables' => array_keys($payload),
+                'ms' => $ms,
             ]);
 
-            return response()->json(['status' => 'success']);
+            if ($ms >= 5_000) {
+                Log::warning('sync.push.slow', [
+                    'tenant' => tenant('id'),
+                    'rows' => $rowCount,
+                    'ms' => $ms,
+                ]);
+            }
+
+            return response()->json([
+                'status' => 'success',
+                'meta' => [
+                    'rows' => $rowCount,
+                    'ms' => $ms,
+                ],
+            ]);
         } catch (\Exception $e) {
             Log::error('Live Sync Push Error: '.$e->getMessage());
 
@@ -183,7 +199,9 @@ class SyncController extends Controller
                 $query->where('id', '>', $afterId);
             }
 
-            $records = $query->limit($remaining)->get();
+            // Heavy POS tables get smaller pages so JSON payloads stay under shared-host limits.
+            $pageLimit = $this->pageLimitForTable($tableName, $remaining, $limit);
+            $records = $query->limit($pageLimit)->get();
 
             if ($records->isNotEmpty()) {
                 // Batch-load FK → sync_id maps once per page (avoids N+1 on large pulls).
@@ -219,7 +237,15 @@ class SyncController extends Controller
                 $stoppedAtTableIndex = $i;
                 $stoppedAfterId = (int) $records->last()->id;
 
-                if ($remaining <= 0) {
+                // If this table still has matching rows, end the page here.
+                // Continuing with leftover budget would advance the cursor into later
+                // tables and permanently skip the remaining rows of this table.
+                $tableHasMore = DB::table($tableName)
+                    ->where('updated_at', '>', $lastSyncTime)
+                    ->where('id', '>', $stoppedAfterId)
+                    ->exists();
+
+                if ($remaining <= 0 || $tableHasMore) {
                     break;
                 }
             }
@@ -249,13 +275,29 @@ class SyncController extends Controller
             }
         }
 
-        $rowCount = collect($pullData)->sum(fn ($rows) => is_countable($rows) ? count($rows) : 0);
+        $tableCounts = collect($pullData)
+            ->map(fn ($rows) => is_countable($rows) ? count($rows) : 0)
+            ->all();
+        $rowCount = (int) array_sum($tableCounts);
+        $ms = (int) ((microtime(true) - $started) * 1000);
+
         Log::info('sync.pull', [
             'tenant' => tenant('id'),
             'rows' => $rowCount,
+            'tables' => $tableCounts,
+            'cursor' => $hasMore ? $nextCursor : null,
             'has_more' => $hasMore,
-            'ms' => (int) ((microtime(true) - $started) * 1000),
+            'ms' => $ms,
         ]);
+
+        if ($ms >= 5_000) {
+            Log::warning('sync.pull.slow', [
+                'tenant' => tenant('id'),
+                'rows' => $rowCount,
+                'tables' => $tableCounts,
+                'ms' => $ms,
+            ]);
+        }
 
         return response()->json([
             'status' => 'success',
@@ -263,7 +305,32 @@ class SyncController extends Controller
             'server_time' => $serverTime,
             'has_more' => $hasMore,
             'next_cursor' => $hasMore ? $nextCursor : null,
+            'meta' => [
+                'rows' => $rowCount,
+                'tables' => $tableCounts,
+                'ms' => $ms,
+            ],
         ]);
+    }
+
+    protected function pageLimitForTable(string $tableName, int $remaining, int $requestedLimit): int
+    {
+        $heavy = [
+            'selling_details',
+            'sellings',
+            'products',
+            'receivable_items',
+            'stock_opname_items',
+            'purchasing_details',
+        ];
+
+        if (in_array($tableName, $heavy, true)) {
+            $cap = max(50, (int) floor($requestedLimit / 2));
+
+            return max(1, min($remaining, $cap));
+        }
+
+        return max(1, $remaining);
     }
 
     public function pushMedia(Request $request)

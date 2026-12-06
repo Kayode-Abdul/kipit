@@ -54,6 +54,9 @@ class NativeAppServiceProvider extends ServiceProvider implements ProvidesPhpIni
         // Optional SQLCipher unlock when PHP SQLite is compiled with SQLCipher.
         app(\App\Services\DesktopSqliteCipher::class)->applyKeyIfAvailable();
 
+        // WAL + busy_timeout so POS UI and background sync can share one SQLite file.
+        app(\App\Services\SqliteConnectionTuner::class)->tune($dbConnection);
+
         // Re-run pending migrations when the installed app version changes (or on first boot).
         // Laravel's migrations table keeps this additive — shop SQLite data is preserved.
         $currentVersion = '0';
@@ -156,6 +159,8 @@ class NativeAppServiceProvider extends ServiceProvider implements ProvidesPhpIni
     public function phpIni(): array
     {
         return [
+            'memory_limit' => '512M',
+            'max_execution_time' => '0',
         ];
     }
 }

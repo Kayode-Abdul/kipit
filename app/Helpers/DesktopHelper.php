@@ -262,4 +262,53 @@ class DesktopHelper
 
         return [];
     }
+
+    /**
+     * Durable provision resume marker (survives app restarts better than cache alone).
+     *
+     * @return array{server_url?: string, table?: string, after_id?: int, counts?: array<string, int>, tables?: list<string>, features?: array, settings?: array}|null
+     */
+    public static function getProvisionCheckpoint(): ?array
+    {
+        $path = static::provisionCheckpointPath();
+        if (! is_file($path)) {
+            return null;
+        }
+
+        $decoded = json_decode((string) file_get_contents($path), true);
+
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * @param  array{server_url: string, table: string, after_id: int, counts?: array<string, int>, tables?: list<string>, features?: array, settings?: array}  $checkpoint
+     */
+    public static function storeProvisionCheckpoint(array $checkpoint): void
+    {
+        $dir = static::getConfigDir();
+        if (! is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+
+        $checkpoint['updated_at'] = now()->toISOString();
+        $path = static::provisionCheckpointPath();
+        file_put_contents($path, json_encode($checkpoint, JSON_PRETTY_PRINT));
+
+        if (PHP_OS_FAMILY !== 'Windows') {
+            @chmod($path, 0600);
+        }
+    }
+
+    public static function clearProvisionCheckpoint(): void
+    {
+        $path = static::provisionCheckpointPath();
+        if (is_file($path)) {
+            @unlink($path);
+        }
+    }
+
+    protected static function provisionCheckpointPath(): string
+    {
+        return static::getConfigDir().DIRECTORY_SEPARATOR.'provision_checkpoint.json';
+    }
 }

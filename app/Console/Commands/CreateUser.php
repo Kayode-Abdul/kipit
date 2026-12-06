@@ -21,6 +21,7 @@ class CreateUser extends Command
                 'email' => $this->ask('email'),
                 'password' => bcrypt($this->ask('password')),
                 'is_owner' => true,
+                'email_verified_at' => now(),
             ]);
             Artisan::call('db:seed', [
                 '--class' => 'PermissionSeeder',

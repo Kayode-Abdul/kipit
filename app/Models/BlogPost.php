@@ -15,10 +15,49 @@ class BlogPost extends Model
         'published_at' => 'datetime',
     ];
 
+    protected $appends = [
+        'cover_image_url',
+    ];
+
     public function __construct(array $attributes = [])
     {
         parent::__construct($attributes);
         $this->connection = config('tenancy.database.central_connection', 'mysql');
+    }
+
+    public function getCoverImageUrlAttribute(): ?string
+    {
+        $path = $this->cover_image;
+
+        if (is_array($path)) {
+            $path = $path[0] ?? null;
+        }
+
+        if (is_string($path) && str_starts_with(trim($path), '[')) {
+            $decoded = json_decode($path, true);
+            $path = is_array($decoded) ? ($decoded[0] ?? null) : $path;
+        }
+
+        if (! filled($path) || ! is_string($path)) {
+            return null;
+        }
+
+        if (preg_match('#^https?://#i', $path) || str_starts_with($path, '/')) {
+            return $path;
+        }
+
+        // Prefer root-relative URLs (shared-host safe).
+        return '/storage/'.ltrim($path, '/');
+    }
+
+    public function bodyHtml(): string
+    {
+        $html = (string) ($this->body ?? '');
+
+        // Normalize absolute /storage URLs baked with a wrong APP_URL at upload time.
+        $html = preg_replace('#https?://[^"\']+/storage/#i', '/storage/', $html) ?? $html;
+
+        return $html;
     }
 
     protected static function booted(): void

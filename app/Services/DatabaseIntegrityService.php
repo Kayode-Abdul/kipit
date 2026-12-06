@@ -14,6 +14,12 @@ class DatabaseIntegrityService
 
     public const CACHE_CLOUD_WINS_REPAIR = 'desktop_cloud_wins_repair';
 
+    public const CACHE_LAST_DEEP_VERIFY = 'integrity_last_deep_verified_at';
+
+    public const MODE_CHEAP = 'cheap';
+
+    public const MODE_DEEP = 'deep';
+
     /**
      * Auth + commercial data covered by integrity fingerprints.
      *
@@ -47,70 +53,126 @@ class DatabaseIntegrityService
     ];
 
     /**
-     * @return array{valid: bool, message: string, checksum?: string}
+     * @return array{valid: bool, message: string, checksum?: string, mode?: string}
      */
-    public function verify(): array
+    public function verify(string $mode = self::MODE_CHEAP): array
     {
         if (! DesktopHelper::isDesktopApp()) {
-            return ['valid' => true, 'message' => 'Not desktop — skipped.'];
+            return ['valid' => true, 'message' => 'Not desktop — skipped.', 'mode' => $mode];
         }
 
-        $checksumPath = $this->getChecksumPath();
+        $mode = $mode === self::MODE_DEEP ? self::MODE_DEEP : self::MODE_CHEAP;
+        $checksumPath = $this->getChecksumPath($mode);
 
         if (! file_exists($checksumPath)) {
-            $checksum = $this->generateChecksum();
+            $checksum = $this->generateChecksum($mode);
 
             return [
                 'valid' => true,
-                'message' => 'First run — checksum generated and stored.',
+                'message' => "First run — {$mode} checksum generated and stored.",
                 'checksum' => $checksum,
+                'mode' => $mode,
             ];
         }
 
         $storedChecksum = trim((string) file_get_contents($checksumPath));
-        $currentChecksum = $this->computeChecksum();
+        $currentChecksum = $this->computeChecksum($mode);
 
         if (hash_equals($storedChecksum, $currentChecksum)) {
-            Cache::forget(self::CACHE_INTEGRITY_FAILED);
+            if ($mode === self::MODE_DEEP) {
+                Cache::forget(self::CACHE_INTEGRITY_FAILED);
+            }
 
             return [
                 'valid' => true,
-                'message' => 'Database integrity verified — no tampering detected.',
+                'message' => "Database integrity verified ({$mode}).",
                 'checksum' => $currentChecksum,
+                'mode' => $mode,
             ];
         }
 
         Cache::put(self::CACHE_INTEGRITY_FAILED, true, 86400);
 
-        Log::warning('Database integrity check FAILED.', [
+        Log::warning("Database integrity check FAILED ({$mode}).", [
             'stored' => $storedChecksum,
             'computed' => $currentChecksum,
         ]);
 
         return [
             'valid' => false,
-            'message' => 'Database integrity check failed. Local data may have been altered outside Kipit POS. Cloud repair is required.',
+            'message' => "Database integrity check failed ({$mode}). Local data may have been altered outside Kipit POS. Cloud repair is required.",
             'checksum' => $currentChecksum,
+            'mode' => $mode,
         ];
     }
 
-    public function generateChecksum(): string
+    /**
+     * Routine sync path: cheap first; deep on interval or when cheap fails.
+     *
+     * @return array{valid: bool, message: string, mode: string}
+     */
+    public function verifyForSync(): array
     {
-        $checksum = $this->computeChecksum();
-        $this->storeChecksum($checksum);
-        Cache::forget(self::CACHE_INTEGRITY_FAILED);
+        $cheap = $this->verify(self::MODE_CHEAP);
+        if (! $cheap['valid']) {
+            $deep = $this->verify(self::MODE_DEEP);
+            Cache::put(self::CACHE_LAST_DEEP_VERIFY, now(), 86400 * 7);
+
+            return [
+                'valid' => $deep['valid'],
+                'message' => $deep['valid']
+                    ? 'Cheap check drifted but deep fingerprint matched.'
+                    : $deep['message'],
+                'mode' => self::MODE_DEEP,
+            ];
+        }
+
+        $deepHours = max(1, (int) config('sync.integrity_deep_verify_hours', 24));
+        $lastDeep = Cache::get(self::CACHE_LAST_DEEP_VERIFY);
+        $deepDue = ! $lastDeep || now()->diffInHours($lastDeep) >= $deepHours;
+
+        if ($deepDue) {
+            $deep = $this->verify(self::MODE_DEEP);
+            Cache::put(self::CACHE_LAST_DEEP_VERIFY, now(), 86400 * 7);
+
+            return [
+                'valid' => $deep['valid'],
+                'message' => $deep['message'],
+                'mode' => self::MODE_DEEP,
+            ];
+        }
+
+        return [
+            'valid' => true,
+            'message' => $cheap['message'],
+            'mode' => self::MODE_CHEAP,
+        ];
+    }
+
+    public function generateChecksum(string $mode = self::MODE_CHEAP): string
+    {
+        $mode = $mode === self::MODE_DEEP ? self::MODE_DEEP : self::MODE_CHEAP;
+        $checksum = $this->computeChecksum($mode);
+        $this->storeChecksum($checksum, $mode);
+        if ($mode === self::MODE_DEEP) {
+            Cache::forget(self::CACHE_INTEGRITY_FAILED);
+        }
 
         return $checksum;
     }
 
     public function refreshChecksum(): string
     {
-        return $this->generateChecksum();
+        $this->generateChecksum(self::MODE_CHEAP);
+
+        return $this->generateChecksum(self::MODE_DEEP);
     }
 
-    public function computeChecksum(): string
+    public function computeChecksum(string $mode = self::MODE_CHEAP): string
     {
-        return hash_hmac('sha256', $this->buildDataFingerprint(), $this->getHmacKey());
+        $mode = $mode === self::MODE_DEEP ? self::MODE_DEEP : self::MODE_CHEAP;
+
+        return hash_hmac('sha256', $this->buildDataFingerprint($mode), $this->getHmacKey($mode));
     }
 
     public function markCloudWinsRepair(): void
@@ -139,7 +201,7 @@ class DatabaseIntegrityService
         return $this->protectedTables;
     }
 
-    protected function buildDataFingerprint(): string
+    protected function buildDataFingerprint(string $mode): string
     {
         $parts = [];
 
@@ -148,13 +210,34 @@ class DatabaseIntegrityService
                 continue;
             }
 
-            $parts[] = $this->tableFingerprint($table);
+            $parts[] = $mode === self::MODE_DEEP
+                ? $this->tableFingerprintDeep($table)
+                : $this->tableFingerprintCheap($table);
         }
 
         return implode('|', $parts);
     }
 
-    protected function tableFingerprint(string $table): string
+    protected function tableFingerprintCheap(string $table): string
+    {
+        try {
+            $count = (int) DB::table($table)->count();
+            $maxId = Schema::hasColumn($table, 'id')
+                ? (string) (DB::table($table)->max('id') ?? '0')
+                : '0';
+            $maxUpdated = Schema::hasColumn($table, 'updated_at')
+                ? (string) (DB::table($table)->max('updated_at') ?? '')
+                : '';
+
+            return $table.':'.$count.':'.$maxId.':'.$maxUpdated;
+        } catch (\Throwable $e) {
+            Log::warning("Cheap integrity fingerprint failed for {$table}: ".$e->getMessage());
+
+            return $table.':error';
+        }
+    }
+
+    protected function tableFingerprintDeep(string $table): string
     {
         try {
             $count = (int) DB::table($table)->count();
@@ -189,36 +272,47 @@ class DatabaseIntegrityService
 
             return $table.':'.$count.':'.$maxUpdated.':'.hash_final($hash);
         } catch (\Throwable $e) {
-            Log::warning("Integrity fingerprint failed for {$table}: ".$e->getMessage());
+            Log::warning("Deep integrity fingerprint failed for {$table}: ".$e->getMessage());
 
             return $table.':error';
         }
     }
 
-    protected function getHmacKey(): string
+    protected function getHmacKey(string $mode): string
     {
         $appKey = config('app.key') ?: 'base64:kipitDesktopSecretKey2026DefaultSaltKey=';
 
-        return hash('sha256', $appKey.'kipit-desktop-integrity-v2');
+        return hash('sha256', $appKey.'kipit-desktop-integrity-v3-'.$mode);
     }
 
-    protected function getChecksumPath(): string
+    protected function getChecksumPath(string $mode): string
     {
-        return DesktopHelper::getConfigDir().DIRECTORY_SEPARATOR.'database.checksum';
+        $suffix = $mode === self::MODE_DEEP ? 'deep' : 'cheap';
+
+        return DesktopHelper::getConfigDir().DIRECTORY_SEPARATOR.'database.checksum.'.$suffix;
     }
 
-    protected function storeChecksum(string $checksum): void
+    protected function storeChecksum(string $checksum, string $mode): void
     {
         $configDir = DesktopHelper::getConfigDir();
         if (! is_dir($configDir)) {
             mkdir($configDir, 0700, true);
         }
 
-        $checksumPath = $this->getChecksumPath();
+        $checksumPath = $this->getChecksumPath($mode);
         file_put_contents($checksumPath, $checksum);
 
         if (PHP_OS_FAMILY !== 'Windows') {
             chmod($checksumPath, 0600);
+        }
+
+        // Keep legacy path in sync with deep checksum for older tooling.
+        if ($mode === self::MODE_DEEP) {
+            $legacy = DesktopHelper::getConfigDir().DIRECTORY_SEPARATOR.'database.checksum';
+            file_put_contents($legacy, $checksum);
+            if (PHP_OS_FAMILY !== 'Windows') {
+                @chmod($legacy, 0600);
+            }
         }
     }
 }

@@ -14,12 +14,14 @@ class Kernel extends ConsoleKernel
     {
         $schedule->command(DeleteTempFile::class)->daily();
         $schedule->command(FCM::class)->daily();
+        $schedule->command('backup:shared-host')->dailyAt('02:15')->withoutOverlapping(120);
 
         // Shared-host friendly: run the command inline during schedule:run
         // (no Redis/Horizon worker required). Skip on central web cron unless enabled.
+        // 120-minute mutex: large shops resume across many ticks; avoid overlapping writers.
         $schedule->command('sync:run')
             ->everyMinute()
-            ->withoutOverlapping(15)
+            ->withoutOverlapping(120)
             ->when(fn () => DesktopHelper::isDesktopApp() || (bool) config('sync.schedule_on_server', false));
     }
 

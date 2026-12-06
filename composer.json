@@ -28,6 +28,7 @@
         "nativephp/electron": "^1.3",
         "picqer/php-barcode-generator": "^2.4",
         "predis/predis": "^2.2",
+        "sentry/sentry-laravel": "^4.31",
         "sheenazien8/konstantiq": "^1.0",
         "silviolleite/laravelpwa": "^2.0",
         "spatie/laravel-activitylog": "^4.12",

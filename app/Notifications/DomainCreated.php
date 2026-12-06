@@ -2,7 +2,6 @@
 
 namespace App\Notifications;
 
-use App\Models\Tenants\User;
 use Illuminate\Bus\Queueable;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
@@ -22,13 +21,18 @@ class DomainCreated extends Notification
     ) {
     }
 
-    public function via(User $notifiable): array
+    public function via(object $notifiable): array
     {
         return ['mail'];
     }
 
-    public function toMail(User $notifiable): MailMessage
+    public function toMail(object $notifiable): MailMessage
     {
+        $ownerName = $this->username;
+        if (isset($notifiable->name) && filled($notifiable->name)) {
+            $ownerName = (string) $notifiable->name;
+        }
+
         return (new MailMessage)
             ->subject('Your Kipit POS shop is ready')
             ->markdown('emails.shop.registered', [
@@ -36,11 +40,11 @@ class DomainCreated extends Notification
                 'shopUrl' => $this->shopUrl,
                 'username' => $this->username,
                 'passwordMask' => $this->passwordMask,
-                'ownerName' => $notifiable->name ?: $this->username,
+                'ownerName' => $ownerName,
             ]);
     }
 
-    public function toArray(User $notifiable): array
+    public function toArray(object $notifiable): array
     {
         return [];
     }

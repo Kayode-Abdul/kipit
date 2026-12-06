@@ -3,6 +3,14 @@
   $pageDescription = $description ?? 'Kipit POS is a multi-tenant Point of Sale system for inventory, sales, and store management on web and desktop.';
   $canonical = url()->current();
   $logoUrl = asset('assets/logo/image.png');
+  $navLink = 'font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-kipit-primary rounded';
+  $navIdle = 'text-gray-700 hover:text-gray-900';
+  $navActive = 'text-kipit-primary hover:text-orange-700';
+  $isDownload = request()->is('download');
+  $isBlog = request()->is('blog', 'blog/*');
+  $isGettingStarted = request()->is('getting-started');
+  $isPricing = request()->is('pricing');
+  $isRegister = request()->routeIs('auth.register');
 @endphp
 <!doctype html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
@@ -11,7 +19,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="{{ $pageDescription }}">
     <meta name="theme-color" content="#ea580c">
-    <title>{{ config('app.name', 'Kipit') }} — {{ $pageTitle }}</title>
+    <title>{{ config('app.name', 'Kipit pos') }} — {{ $pageTitle }}</title>
     <link rel="canonical" href="{{ $canonical }}">
     <link rel="icon" type="image/png" href="{{ $logoUrl }}">
     <link rel="preload" as="image" href="{{ $logoUrl }}">
@@ -46,14 +54,14 @@
           </div>
 
           <nav class="relative items-center hidden px-4 mt-2 space-x-5 font-medium leading-10 md:flex md:flex-grow-0 md:flex-shrink-0 md:mt-0 md:text-right" aria-label="Primary">
-            <a href="/download" class="font-medium text-gray-700 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-kipit-primary rounded">Download</a>
-            <a href="/blog" class="font-medium text-gray-700 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-kipit-primary rounded">Blog</a>
-            <a href="/getting-started" class="font-medium text-gray-700 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-kipit-primary rounded">Getting Started</a>
-            <a href="/pricing" class="font-medium text-kipit-primary hover:text-orange-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-kipit-primary rounded">Pricing</a>
+            <a href="{{ route('download') }}" class="{{ $navLink }} {{ $isDownload ? $navActive : $navIdle }}" @if($isDownload) aria-current="page" @endif>Download</a>
+            <a href="{{ route('blog.index') }}" class="{{ $navLink }} {{ $isBlog ? $navActive : $navIdle }}" @if($isBlog) aria-current="page" @endif>Blog</a>
+            <a href="{{ route('getting-started') }}" class="{{ $navLink }} {{ $isGettingStarted ? $navActive : $navIdle }}" @if($isGettingStarted) aria-current="page" @endif>Getting Started</a>
+            <a href="{{ route('pricing') }}" class="{{ $navLink }} {{ $isPricing ? $navActive : $navIdle }}" @if($isPricing) aria-current="page" @endif>Pricing</a>
             <a href="/member/login"
               class="bg-gray-100 text-gray-800 md:w-auto w-full px-8 py-3 rounded-full flex items-center justify-center font-medium text-lg focus-visible:ring-offset-2 focus-visible:ring-2 focus-visible:ring-gray-400 hover:text-gray-900"
             >Login</a>
-            <a href="{{ route('auth.register') }}" class="bg-kipit-primary text-white md:w-auto w-full px-8 py-3 rounded-full flex items-center justify-center font-medium text-lg focus-visible:ring-offset-2 focus-visible:ring-2 focus-visible:ring-kipit-primary">Register POS</a>
+            <a href="{{ route('auth.register') }}" class="bg-kipit-primary text-white md:w-auto w-full px-8 py-3 rounded-full flex items-center justify-center font-medium text-lg focus-visible:ring-offset-2 focus-visible:ring-2 focus-visible:ring-kipit-primary @if($isRegister) ring-2 ring-offset-2 ring-kipit-primary @endif" @if($isRegister) aria-current="page" @endif>Register POS</a>
           </nav>
 
           <div class="md:hidden px-4">
@@ -86,12 +94,12 @@
                 </button>
               </div>
               <nav class="flex flex-col mt-2" aria-label="Mobile">
-                <a href="/download" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800">Download</a>
-                <a href="/blog" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800">Blog</a>
-                <a href="/getting-started" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800">Getting Started</a>
-                <a href="/pricing" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800">Pricing</a>
+                <a href="{{ route('download') }}" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800 {{ $isDownload ? 'bg-gray-800 text-kipit-primary' : '' }}" @if($isDownload) aria-current="page" @endif>Download</a>
+                <a href="{{ route('blog.index') }}" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800 {{ $isBlog ? 'bg-gray-800 text-kipit-primary' : '' }}" @if($isBlog) aria-current="page" @endif>Blog</a>
+                <a href="{{ route('getting-started') }}" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800 {{ $isGettingStarted ? 'bg-gray-800 text-kipit-primary' : '' }}" @if($isGettingStarted) aria-current="page" @endif>Getting Started</a>
+                <a href="{{ route('pricing') }}" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800 {{ $isPricing ? 'bg-gray-800 text-kipit-primary' : '' }}" @if($isPricing) aria-current="page" @endif>Pricing</a>
                 <a href="/member/login" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800">Login</a>
-                <a href="{{ route('auth.register') }}" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800">Register POS</a>
+                <a href="{{ route('auth.register') }}" class="px-6 py-3 text-sm font-medium hover:bg-gray-800 focus-visible:bg-gray-800 {{ $isRegister ? 'bg-gray-800 text-kipit-primary' : '' }}" @if($isRegister) aria-current="page" @endif>Register POS</a>
               </nav>
             </div>
             <div

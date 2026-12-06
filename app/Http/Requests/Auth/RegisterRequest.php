@@ -39,7 +39,9 @@ class RegisterRequest extends FormRequest
 
         return [
             'domain' => ['required', 'string', 'max:255', 'unique:domains', new Domain],
-            'email' => ['required', 'string', 'email', 'max:255', 'unique:tenant_users'],
+            // Shops are no longer gated by legacy tenant_users.email uniqueness.
+            // Free-trial caps (and activation keys) are enforced in RegisterTenant.
+            'email' => ['required', 'string', 'email', 'max:255'],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
             'business_type' => ['required', Rule::in(ShopType::cases())],
             'other_business_type' => ['required_if:business_type,other'],
@@ -49,11 +51,11 @@ class RegisterRequest extends FormRequest
     public function register(): Tenant
     {
         try {
-            $tenant = $this->registerTenant->create($this->all());
-
-            return $tenant;
-        } catch (ValidationException $e) {
-            throw $e;
+            return $this->registerTenant->create($this->all());
+        } catch (\RuntimeException $e) {
+            throw ValidationException::withMessages([
+                'email' => [$e->getMessage()],
+            ]);
         }
     }
 }
